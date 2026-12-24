@@ -21,6 +21,22 @@ class FoundationTest {
     }
 
     @Test
+    void commaSeparatedShowtimesPreserveDayBoundaries() {
+        var wednesday = LocalDate.parse("2026-12-23");
+        var saturday = LocalDate.parse("2026-12-26");
+        assertEquals(List.of("14:00", "19:30"),
+            Schedule.days("수요일 14:00, 19:30", wednesday, wednesday).getFirst().times());
+        assertEquals(List.of("14:00", "19:30"),
+            Schedule.days("수요일(14:00, 19:30)", wednesday, wednesday).getFirst().times());
+        var weekend = Schedule.days("토요일 19:00, 일요일 14:00, 19:00", saturday, saturday.plusDays(1));
+        assertEquals(List.of("19:00"), weekend.getFirst().times());
+        assertEquals(List.of("14:00", "19:00"), weekend.getLast().times());
+        var closure = Schedule.days("수요일 14:00, 19:30, 목요일 휴관", wednesday, wednesday.plusDays(1));
+        assertEquals(1, closure.size());
+        assertEquals(List.of("14:00", "19:30"), closure.getFirst().times());
+    }
+
+    @Test
     void blocksInjectedDatabaseSettings() {
         for (String key : List.of("SPRING_APPLICATION_JSON", "SPRING_CONFIG_IMPORT", "JDBC_DATABASE_URL")) {
             assertThrows(IllegalArgumentException.class,

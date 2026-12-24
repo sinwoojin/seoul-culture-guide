@@ -19,6 +19,7 @@ final class Schedule {
         "매주 ([월화수목금토일])요일 (" + TIME + ")\\s*~\\s*(" + TIME
         + ")\\s*\\((" + TIME + ") 식사 / (" + TIME + ") 공연\\)");
     private static final Pattern TIMES = Pattern.compile(TIME + "(?:\\s*,\\s*" + TIME + ")*");
+    private static final Pattern NEXT_TIME = Pattern.compile("\\s*" + TIME + "(?=\\s*(?:,|;|\\n|$))");
 
     record Day(LocalDate date, String status, List<String> times) {}
     private record Rule(boolean closed, List<String> times) {}
@@ -106,6 +107,7 @@ final class Schedule {
             char character = value.charAt(i);
             if (character == '(') depth++;
             if (character == ')') depth--;
+            if (character == ',' && depth == 0 && NEXT_TIME.matcher(value.substring(i + 1)).lookingAt()) continue;
             if (depth == 0 && (character == ',' || character == ';' || character == '\n')) {
                 clauses.add(value.substring(start, i).strip());
                 start = i + 1;
