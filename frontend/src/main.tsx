@@ -124,17 +124,21 @@ function Booking() {
     const revision = lookupRevision.current
     const controller = new AbortController()
     lookupRequest.current = controller
+    const timeout = setTimeout(() => controller.abort(), 5000)
     try {
       productKey(product)
       const result = await request<{ matches: Match[] }>('/event-link-lookup', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: product }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        body: JSON.stringify({ url: product }), signal: controller.signal,
       })
       if (revision !== lookupRevision.current) return
       if (result.matches.length === 1) setTitle(result.matches[0].title)
       setMessage(result.matches.length === 1 ? '공개 행사와 연결했습니다.' : '행사 제목을 직접 입력해 저장할 수 있어요.')
     } catch {
       if (revision === lookupRevision.current) setMessage('링크를 확인할 수 없어요. 제목을 직접 입력해도 됩니다.')
+    } finally {
+      clearTimeout(timeout)
+      if (lookupRequest.current === controller) lookupRequest.current = undefined
     }
   }
 
