@@ -1,7 +1,9 @@
-import { StrictMode, useEffect, useState } from 'react'
+import { StrictMode, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
+import { BOOKING_STORAGE_KEY, changeBookings, loadBookings, productKey, upsertBooking } from './bookings'
+import type { Saved } from './bookings'
 
 type Item = {
   source: 'seoul' | 'kopis'; id: string; title: string; category: string; district: string | null;
@@ -9,9 +11,9 @@ type Item = {
   occurrenceDays: { date: string; status: string; times: string[] }[];
   sourceUrl: string | null; bookingLinks: { name: string; url: string }[]; listed: boolean;
 }
-type Sources = Record<Item['source'], { status: string; coverage: string }>
+type SourceStatus = { status: string; coverage: string; lastSuccessAt?: string | null }
+type Sources = Record<Item['source'], SourceStatus>
 type Listing = { today: string; events: Item[]; sources: Sources }
-type Saved = { key: string; uid: string; title: string; kind: string; date: string; time: string; notice: string; product: string }
 type Match = { source: Item['source']; id: string; title: string }
 
 const genres: Record<string, string> = {
@@ -50,30 +52,6 @@ function dateLabel(value: string) {
     .format(new Date(`${value}T00:00:00Z`))
 }
 
-function safeUrl(value: string) {
-  const url = new URL(value)
-  if (value.length > 2048 || url.protocol !== 'https:' || url.username || url.password) {
-    throw new Error('HTTPS 링크를 확인해 주세요.')
-  }
-  return url
-}
-
-function productKey(value: string) {
-  const url = safeUrl(value)
-  url.hash = ''
-  if (!url.port && url.hostname === 'nol.yanolja.com' && url.pathname.startsWith('/ticket/products/')) {
-    const id = url.pathname.slice('/ticket/products/'.length).replace(/\/$/, '')
-    if (!/^[a-z0-9]{1,32}$/i.test(id)) throw new Error('상품 번호를 확인해 주세요.')
-    return `nol:${id.toUpperCase()}`
-  }
-  if (!url.port && url.hostname === 'ticket.interpark.com' && url.pathname.toLowerCase() === '/ticket/goods/goodsinfo.asp') {
-    const matches = [...url.searchParams].filter(([key]) => key.toLowerCase() === 'goodscode')
-    if (matches.length !== 1 || !/^[a-z0-9]{1,32}$/i.test(matches[0][1])) throw new Error('상품 번호를 확인해 주세요.')
-    return `nol:${matches[0][1].toUpperCase()}`
-  }
-  return url.href
-}
-
 function downloadCalendar(entry: Saved) {
   const escape = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll(',', '\\,').replaceAll(';', '\\;')
   const timestamp = (value: Date) => value.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
@@ -104,68 +82,127 @@ function downloadCalendar(entry: Saved) {
 
 function Booking() {
   const [saved, setSaved] = useState<Saved[]>(() => {
-    try { return JSON.parse(localStorage.getItem('culture-bookings-v1') ?? '[]') } catch { return [] }
+    try { return loadBookings() } catch { return [] }
   })
   const [product, setProduct] = useState('')
   const [title, setTitle] = useState('')
+  const [kind, setKind] = useState('일반예매')
+  const [date, setDate] = useState('')
+  const [time, setTime] = useState('')
+  const [notice, setNotice] = useState('')
+  const [editingUid, setEditingUid] = useState<string>()
   const [message, setMessage] = useState('')
+  const [saving, setSaving] = useState(false)
+  const lookupRevision = useRef(0)
+  const lookupRequest = useRef<AbortController | undefined>(undefined)
+
+  function invalidateLookup() {
+    lookupRevision.current++
+    lookupRequest.current?.abort()
+  }
+  useEffect(() => {
+    const update = (event: StorageEvent) => {
+      if (event.key !== BOOKING_STORAGE_KEY && event.key !== null) return
+      try { setSaved(loadBookings()) } catch { setMessage('저장소에 접근할 수 없습니다.') }
+    }
+    addEventListener('storage', update)
+    return () => {
+      removeEventListener('storage', update)
+      lookupRevision.current++
+      lookupRequest.current?.abort()
+    }
+  }, [])
+
+  function changeProduct(value: string) {
+    invalidateLookup()
+    setProduct(value)
+    setTitle('')
+    setMessage('')
+  }
   async function lookup() {
+    invalidateLookup()
+    const revision = lookupRevision.current
+    const controller = new AbortController()
+    lookupRequest.current = controller
+    const timeout = setTimeout(() => controller.abort(), 5000)
     try {
       productKey(product)
       const result = await request<{ matches: Match[] }>('/event-link-lookup', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: product }), signal: AbortSignal.timeout(5000),
+        body: JSON.stringify({ url: product }), signal: controller.signal,
       })
+      if (revision !== lookupRevision.current) return
       if (result.matches.length === 1) setTitle(result.matches[0].title)
       setMessage(result.matches.length === 1 ? '공개 행사와 연결했습니다.' : '행사 제목을 직접 입력해 저장할 수 있어요.')
-    } catch { setMessage('링크를 확인할 수 없어요. 제목을 직접 입력해도 됩니다.') }
+    } catch {
+      if (revision === lookupRevision.current) setMessage('링크를 확인할 수 없어요. 제목을 직접 입력해도 됩니다.')
+    } finally {
+      clearTimeout(timeout)
+      if (lookupRequest.current === controller) lookupRequest.current = undefined
+    }
   }
-  function save(event: FormEvent<HTMLFormElement>) {
+
+  function resetForm() {
+    invalidateLookup()
+    setProduct(''); setTitle(''); setKind('일반예매'); setDate(''); setTime(''); setNotice(''); setEditingUid(undefined)
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const data = new FormData(event.currentTarget)
+    invalidateLookup()
+    setSaving(true)
     try {
-      if (!title.trim()) throw new Error('행사 제목을 입력해 주세요.')
-      const key = productKey(product)
-      const kind = String(data.get('kind'))
-      const existing = saved.find(entry => entry.key === key && entry.kind === kind)
-      const entry = { key, uid: existing?.uid ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''), title: title.trim(), kind,
-        date: String(data.get('date')), time: String(data.get('time')),
-        notice: safeUrl(String(data.get('notice'))).href, product: safeUrl(product).href }
-      const next = [...saved.filter(item => item.uid !== entry.uid), entry]
-      localStorage.setItem('culture-bookings-v1', JSON.stringify(next))
+      const uid = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+      const next = await changeBookings(current => upsertBooking(current,
+        { product, title, kind, date, time, notice }, uid, editingUid))
       setSaved(next)
-      setMessage('이 브라우저에 예매 일정을 저장했습니다.')
+      setMessage(editingUid ? '예매 일정을 수정했습니다.' : '이 브라우저에 예매 일정을 저장했습니다.')
+      if (editingUid) resetForm()
     } catch (error) { setMessage(error instanceof Error ? error.message : '저장하지 못했습니다.') }
+    finally { setSaving(false) }
   }
-  function remove(uid: string) {
+  async function remove(uid: string) {
     try {
-      const next = saved.filter(entry => entry.uid !== uid)
-      localStorage.setItem('culture-bookings-v1', JSON.stringify(next))
-      setSaved(next)
+      setSaved(await changeBookings(current => current.filter(entry => entry.uid !== uid)))
+      if (uid === editingUid) resetForm()
     } catch { setMessage('저장소에 접근할 수 없습니다.') }
+  }
+  function edit(entry: Saved) {
+    invalidateLookup()
+    setEditingUid(entry.uid); setProduct(entry.product); setTitle(entry.title); setKind(entry.kind)
+    setDate(entry.date); setTime(entry.time); setNotice(entry.notice); setMessage('')
   }
   return <section className="booking">
     <h2>예매 시작</h2>
     <form onSubmit={save} className="entry-form">
-      <label>예매 상품 링크<span className="input-row"><input type="url" required value={product} onChange={e => setProduct(e.target.value)} placeholder="https://" /><button type="button" onClick={lookup}>행사 찾기</button></span></label>
-      <label>행사 제목<input required maxLength={150} value={title} onChange={e => setTitle(e.target.value)} /></label>
-      <label>예매 유형<select name="kind"><option>일반예매</option><option>선예매</option></select></label>
-      <div className="input-row"><label>오픈 날짜<input type="date" name="date" required /></label><label>오픈 시각 · 한국<input type="time" name="time" required /></label></div>
-      <label>공식 오픈 공지 링크<input type="url" name="notice" placeholder="https://" required /></label>
-      <button className="primary">일정 저장</button>
+      <label>예매 상품 링크<span className="input-row"><input type="url" required value={product} onChange={e => changeProduct(e.target.value)} placeholder="https://" /><button type="button" onClick={lookup}>행사 찾기</button></span></label>
+      <label>행사 제목<input required maxLength={150} value={title} onChange={e => { invalidateLookup(); setTitle(e.target.value) }} /></label>
+      <label>예매 유형<select name="kind" value={kind} onChange={e => setKind(e.target.value)}><option>일반예매</option><option>선예매</option></select></label>
+      <div className="input-row"><label>오픈 날짜<input type="date" name="date" required value={date} onChange={e => setDate(e.target.value)} /></label><label>오픈 시각 · 한국<input type="time" name="time" required value={time} onChange={e => setTime(e.target.value)} /></label></div>
+      <label>공식 오픈 공지 링크<input type="url" name="notice" placeholder="https://" required value={notice} onChange={e => setNotice(e.target.value)} /></label>
+      <button className="primary" disabled={saving}>{editingUid ? '일정 수정' : '일정 저장'}</button>
+      {editingUid && <button type="button" disabled={saving} onClick={() => { resetForm(); setMessage('') }}>수정 취소</button>}
       {message && <p role="status">{message}</p>}
     </form>
     {[...saved].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map(entry =>
       <article className="saved" key={entry.uid}><h3>{entry.title}</h3><p>{entry.kind} · {dateLabel(entry.date)} {entry.time}</p>
         <div className="actions"><a href={entry.notice} target="_blank" rel="noreferrer">공식 공지</a>
-          <button onClick={() => downloadCalendar(entry)}>캘린더 파일</button><button onClick={() => remove(entry.uid)}>삭제</button></div>
+          <button onClick={() => downloadCalendar(entry)}>캘린더 파일</button><button disabled={saving} onClick={() => edit(entry)}>수정</button><button disabled={saving} onClick={() => remove(entry.uid)}>삭제</button></div>
       </article>
     )}
     {saved.length > 0 && <p className="muted">같은 파일을 다시 가져오면 캘린더 앱에 따라 일정이 중복될 수 있어요.</p>}
   </section>
 }
 
-function Details({ item }: { item: Item }) {
+function SourceNotice({ source, status }: { source: Item['source']; status: SourceStatus }) {
+  const name = sourceNames[source]
+  return <>
+    {status.coverage !== 'complete' && <p className="muted">{name} · 조회 기간 일부가 미수집 상태예요.</p>}
+    {status.status === 'stale' && <p className="muted">{name} · 이전 수집 데이터를 표시하고 있어요.{status.lastSuccessAt ? ` 마지막 수집: ${new Date(status.lastSuccessAt).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` : ''}</p>}
+  </>
+}
+
+function Details({ item, sourceStatus }: { item: Item; sourceStatus?: SourceStatus }) {
   const state = { notScheduled: '선택한 날짜에 관람 일정 없음', notCollected: '선택한 날짜의 수집 기록 없음',
     checkOfficial: '공식 일정 확인 필요', confirmed: '관람 일정 확인' }[item.occurrenceStatus]
   return <article className="detail">
@@ -175,6 +212,8 @@ function Details({ item }: { item: Item }) {
     <p>{item.venue}{item.district ? ` · ${item.district}` : ''}</p>
     <p>{dateLabel(item.startDate)} ~ {dateLabel(item.endDate)}</p>
     <p>{state}</p>
+    {sourceStatus && <SourceNotice source={item.source} status={sourceStatus} />}
+    {item.occurrenceStatus === 'checkOfficial' && item.scheduleText && <p className="muted">공식 안내 시간: {item.scheduleText}</p>}
     {item.occurrenceDays.map(day => <p key={day.date}>{dateLabel(day.date)} {day.times.join(' · ')}</p>)}
     {!item.listed && <p>최근 목록에서 확인되지 않음</p>}
     <p className="muted">예매 오픈 시각 미확인</p>
@@ -191,6 +230,7 @@ function App() {
   const [route, setRoute] = useState(location.pathname + location.search)
   const [data, setData] = useState<Listing>()
   const [item, setItem] = useState<Item>()
+  const [sourceStatus, setSourceStatus] = useState<SourceStatus>()
   const [error, setError] = useState<RequestError>()
   const [shared, setShared] = useState(false)
   const detail = route.match(/^\/events\/(seoul|kopis)\/([a-zA-Z0-9]+)(?:\?|$)/)
@@ -205,16 +245,18 @@ function App() {
     if (booking) return
     const controller = new AbortController()
     const options = { signal: controller.signal }
-    setData(undefined); setItem(undefined); setError(undefined)
+    setData(undefined); setItem(undefined); setSourceStatus(undefined); setError(undefined)
     const onError = (failure: unknown) => {
       if (!controller.signal.aborted) setError(failure instanceof RequestError ? failure : new RequestError('UNAVAILABLE'))
     }
     if (detail) {
       const dates = new URLSearchParams()
       for (const key of ['from', 'to']) if (filters.has(key)) dates.set(key, filters.get(key) ?? '')
-      request<{ event: Item }>(`/events/${detail[1]}/${detail[2]}?${dates}`, options).then(r => setItem(r.event)).catch(onError)
+      request<{ event: Item; sourceStatus: SourceStatus }>(`/events/${detail[1]}/${detail[2]}?${dates}`, options).then(r => {
+        if (!controller.signal.aborted) { setItem(r.event); setSourceStatus(r.sourceStatus) }
+      }).catch(onError)
     } else {
-      request<Listing>(`/events?${filters}`, options).then(setData).catch(onError)
+      request<Listing>(`/events?${filters}`, options).then(result => { if (!controller.signal.aborted) setData(result) }).catch(onError)
     }
     return () => controller.abort()
   }, [route])
@@ -244,7 +286,7 @@ function App() {
     <nav aria-label="화면 선택"><button aria-current={!booking ? 'page' : undefined} onClick={() => navigate('/')}>관람하기</button>
       <button aria-current={booking ? 'page' : undefined} onClick={() => navigate('/booking')}>예매 시작</button></nav>
     {booking ? <Booking /> : <>
-      {detail ? item && <Details item={item} /> : <>
+      {detail ? item && <Details item={item} sourceStatus={sourceStatus} /> : <>
         <section className="heading"><h1>이번엔 어디 갈까요?</h1><p>서울의 전시와 공연을 날짜별로 찾아보세요.</p></section>
         <div className="filters">
           <button disabled={!today} onClick={() => today && choosePeriod(today, false)}>오늘</button>
@@ -257,13 +299,14 @@ function App() {
           </select>
         </div>
         {filters.has('district') && <p className="muted">자치구가 확인되지 않은 공연은 서울 전체에서 볼 수 있어요.</p>}
-        {data && Object.entries(data.sources).map(([key, value]) => value.coverage !== 'complete' &&
-          <p className="muted" key={key}>{sourceNames[key as Item['source']]} · 조회 기간 일부가 미수집 상태예요.</p>)}
+        {data && Object.entries(data.sources).map(([key, value]) => <SourceNotice key={key} source={key as Item['source']} status={value} />)}
         {data?.events.length === 0 && Object.values(data.sources).every(value => value.coverage === 'complete') &&
           <p className="muted">선택한 조건에 해당하는 행사가 없어요.</p>}
         <section className="event-grid" aria-label="행사 목록">
           {data?.events.map(event => {
-            const href = `/events/${event.source}/${event.id}${filters.has('from') ? `?from=${filters.get('from')}&to=${filters.get('to')}` : ''}`
+            const [from, to] = filters.has('from') && filters.has('to')
+              ? [filters.get('from')!, filters.get('to')!] : week(data.today)
+            const href = `/events/${event.source}/${event.id}?from=${from}&to=${to}`
             return <a className="card" key={`${event.source}:${event.id}`} href={href} onClick={e => { e.preventDefault(); navigate(href) }}>
               <div className={`art art-${event.category}`}><span>{genres[event.category]}</span></div>
               <div className="card-body"><p className="muted">{sourceNames[event.source]}</p><h2>{event.title}</h2>
