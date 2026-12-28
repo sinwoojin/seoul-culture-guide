@@ -19,7 +19,7 @@ import org.springframework.web.context.support.StandardServletEnvironment;
 
 @Configuration(proxyBeanMethods = false)
 @EnableAutoConfiguration
-@Import(EventApi.class)
+@Import({EventApi.class, CollectionBudget.class})
 public class LocalFixtureApplication {
     static final Instant TODAY = Instant.parse("2026-12-22T03:00:00Z");
     static final String SEOUL_BODY = """

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
@@ -26,10 +27,17 @@ public class EventApi {
 
     private final JdbcTemplate db;
     private final Clock clock;
+    private final CollectionBudget budget;
 
-    public EventApi(JdbcTemplate db, Clock clock) {
+    @Autowired
+    public EventApi(JdbcTemplate db, Clock clock, CollectionBudget budget) {
         this.db = db;
         this.clock = clock;
+        this.budget = budget;
+    }
+
+    EventApi(JdbcTemplate db, Clock clock) {
+        this(db, clock, CollectionBudget.defaults());
     }
 
     record Period(LocalDate from, LocalDate to) {
@@ -149,12 +157,12 @@ public class EventApi {
         return records.isEmpty() ? new SourceStatus("unavailable", null, "none", null, null) : records.getFirst();
     }
 
-    // Daily sync starts at 04:00 Seoul time and has a 20-minute collection budget.
+    // Daily sync starts at 04:00 Seoul time and uses the configured collection budget.
     // Keep the last successful snapshot, but don't present a missed window as fresh.
     private boolean pastCollectionWindow(Instant lastSuccess) {
         var now = clock.instant().atZone(CultureApplication.SEOUL);
         var expected = now.toLocalDate().atTime(4, 0).atZone(CultureApplication.SEOUL);
-        if (now.isBefore(expected.plusMinutes(20))) expected = expected.minusDays(1);
+        if (now.isBefore(expected.plus(budget.duration()))) expected = expected.minusDays(1);
         return lastSuccess.isBefore(expected.toInstant());
     }
 
@@ -184,5 +192,5 @@ public class EventApi {
             row.getString("schedule_text"), row.getString("source_url"), row.getBoolean("listed"));
     }
 
-    private static final class ExpiredDate extends RuntimeException {}
+    static final class ExpiredDate extends RuntimeException {}
 }

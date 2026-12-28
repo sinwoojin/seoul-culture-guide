@@ -41,7 +41,7 @@ mvn '-Dspring-boot.run.main-class=culture.web.LocalLiveApplication' spring-boot:
 실제 수집을 검증할 때만 같은 백엔드 PowerShell 터미널에서 해당 출처의 키와 활성화 변수를 설정한 뒤 실행합니다. 합성 모드에는 키가 필요하지 않습니다.
 서울시 인증 수집은 공식 HTTPS 주소 확인 대기 중입니다.
 
-운영 시작 클래스는 `JDBC_DATABASE_URL`, `DB_USER`, `DB_PASSWORD`로 PostgreSQL에 연결합니다. 활성 출처에 성공 이력이 없으면 기동 후 수집하며 한국 시각 매일 오전 4시에 다시 수집합니다. KOPIS 조회 범위는 서울의 오늘부터 13일 뒤까지입니다.
+운영 시작 클래스는 `JDBC_DATABASE_URL`, `DB_USER`, `DB_PASSWORD`로 PostgreSQL에 연결합니다. 활성 출처에 성공 이력이 없으면 기동 후 수집하며 한국 시각 매일 오전 4시에 다시 수집합니다. KOPIS 조회 범위는 서울의 오늘부터 13일 뒤까지입니다. 운영 환경에서 `CULTURE_SYNC_COLLECTION_BUDGET_MINUTES` (기본 20, 허용 1~1439분)로 수집 제한 시간과 오전 4시 이후 스냅샷 신선도 유예를 함께 조정할 수 있습니다.
 
 KOPIS 상세 호출은 두 요청까지 병렬로 실행하며 시작 간격을 제한합니다. 연속 호출 중 정상 상세 주소에서 일시적인 HTTP 400이 관찰되어 상세 요청에 한해 최대 두 번 재시도합니다. 상세 검증이 끝까지 실패하면 기존 스냅샷을 보존합니다.
 
