@@ -35,7 +35,10 @@ mvn '-Dspring-boot.run.main-class=culture.web.LocalLiveApplication' spring-boot:
 
 환경변수 이름
 
-- KOPIS_API_KEY, KOPIS_SYNC_ENABLED$([Environment]::NewLine)- SEOUL_API_KEY, SEOUL_API_BASE_URL, SEOUL_SYNC_ENABLED$([Environment]::NewLine)
+- KOPIS: `KOPIS_API_KEY`, `KOPIS_SYNC_ENABLED`
+- 서울시: `SEOUL_API_KEY`, `SEOUL_API_BASE_URL`, `SEOUL_SYNC_ENABLED`
+
+실제 수집을 검증할 때만 같은 백엔드 PowerShell 터미널에서 해당 출처의 키와 활성화 변수를 설정한 뒤 실행합니다. 합성 모드에는 키가 필요하지 않습니다.
 서울시 인증 수집은 공식 HTTPS 주소 확인 대기 중입니다.
 
 운영 시작 클래스는 `JDBC_DATABASE_URL`, `DB_USER`, `DB_PASSWORD`로 PostgreSQL에 연결합니다. 활성 출처에 성공 이력이 없으면 기동 후 수집하며 한국 시각 매일 오전 4시에 다시 수집합니다. KOPIS 조회 범위는 서울의 오늘부터 13일 뒤까지입니다.

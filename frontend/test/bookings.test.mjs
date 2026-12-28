@@ -13,10 +13,10 @@ test('preserves opening rounds with distinct dates and stable calendar IDs', () 
   const first = upsertBooking([], input(), id(1))
   const second = upsertBooking(first, input({ date: '2027-01-20', time: '18:00' }), id(2))
   assert.deepEqual(second.map(entry => entry.uid), [id(1), id(2)])
-  const edit = upsertBooking(second, input({ date: '2027-01-11' }), id(3), id(1))
+  const edit = upsertBooking(second, input({ date: '2027-01-11' }), id(3), first[0])
   assert.equal(edit.length, 2)
   assert.equal(edit.find(entry => entry.uid === id(1)).date, '2027-01-11')
-  assert.throws(() => upsertBooking([], input(), id(3), id(1)), /삭제된 일정/)
+  assert.throws(() => upsertBooking([], input(), id(3), first[0]), /삭제된 일정/)
 })
 
 test('identical round is updated and presale is independent', () => {
@@ -35,4 +35,15 @@ test('malformed storage never prevents recovering valid bookings', () => {
   assert.deepEqual(parseBookings(JSON.stringify([{}, entry, { ...entry, date: '2027-02-30' }, entry])), [entry])
   assert.throws(() => upsertBooking([], input({ notice: 'javascript:alert(1)' }), id(1)))
   assert.equal(productKey('https://ticket.interpark.com/Ticket/Goods/GoodsInfo.asp?GoodsCode=12345'), entry.key)
+})
+
+test('rejects stale edits, deletion and occupied slots without overwriting originals', () => {
+  const first = upsertBooking([], input(), id(1))
+  const second = upsertBooking(first, input({time: '18:00'}), id(2))
+  assert.throws(() => upsertBooking(second, input({time: '18:00'}), id(3), first[0]), /이미 있습니다/)
+  const changed = upsertBooking(first, input({time: '19:00'}), id(3), first[0])
+  assert.throws(() => upsertBooking(changed, input({title: '오래된 수정'}), id(4), first[0]), /다른 탭에서 수정/)
+  assert.throws(() => upsertBooking([], input(), id(4), first[0]), /삭제된 일정/)
+  assert.equal(changed[0].time, '19:00')
+  assert.equal(changed[0].uid, id(1))
 })
