@@ -148,6 +148,26 @@ class FoundationTest {
     }
 
     @Test
+    void collectionBudgetCrossingMidnightHonorsPreviousDeadline() throws Exception {
+        try (var database = LocalFixtureDatabase.open()) {
+            LocalFixtureApplication.seed(database);
+            var jdbc = new JdbcTemplate(database.dataSource());
+            jdbc.update("UPDATE source_snapshot SET stale=false, last_success_at=? WHERE source='seoul'",
+                java.sql.Timestamp.from(Instant.parse("2026-12-26T20:00:00Z")));
+            for (long minutes : List.of(1201L, 1380L, 1439L)) {
+                var budget = new CollectionBudget(minutes);
+                var deadline = Instant.parse("2026-12-27T19:00:00Z").plus(budget.duration());
+                for (Instant at : List.of(deadline.minusSeconds(1), deadline)) {
+                    var api = new EventApi(jdbc, Clock.fixed(at, CultureApplication.SEOUL), budget);
+                    var sources = (Map<?, ?>)((Map<?, ?>)api.list(null, null, null, null)).get("sources");
+                    assertEquals(at.isBefore(deadline) ? "ready" : "stale",
+                        ((EventApi.SourceStatus)sources.get("seoul")).status(), "budget=" + minutes + ", at=" + at);
+                }
+            }
+        }
+    }
+
+    @Test
     void repeatSeedAndReceiptsStayIndependentOfNextSnapshot() throws Exception {
         try (var database = LocalFixtureDatabase.open()) {
             LocalFixtureApplication.seed(database);

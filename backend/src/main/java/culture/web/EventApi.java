@@ -160,9 +160,9 @@ public class EventApi {
     // Daily sync starts at 04:00 Seoul time and uses the configured collection budget.
     // Keep the last successful snapshot, but don't present a missed window as fresh.
     private boolean pastCollectionWindow(Instant lastSuccess) {
-        var now = clock.instant().atZone(CultureApplication.SEOUL);
-        var expected = now.toLocalDate().atTime(4, 0).atZone(CultureApplication.SEOUL);
-        if (now.isBefore(expected.plus(budget.duration()))) expected = expected.minusDays(1);
+        var cutoff = clock.instant().atZone(CultureApplication.SEOUL).minus(budget.duration());
+        var expected = cutoff.toLocalDate().atTime(4, 0).atZone(CultureApplication.SEOUL);
+        if (cutoff.isBefore(expected)) expected = expected.minusDays(1);
         return lastSuccess.isBefore(expected.toInstant());
     }
 
