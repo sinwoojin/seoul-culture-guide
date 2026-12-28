@@ -253,13 +253,14 @@ function App() {
   const [sharedRoute, setSharedRoute] = useState<string>()
   const [retry, setRetry] = useState(0)
   const [periodBusy, setPeriodBusy] = useState(false)
+  const [failedPeriod, setFailedPeriod] = useState<boolean>()
   const periodRequest = useRef<AbortController | undefined>(undefined)
   const shareRevision = useRef(0)
   const detail = route.match(/^\/events\/(seoul|kopis)\/([a-zA-Z0-9]+)(?:\?|$)/)
   const booking = route.startsWith('/booking')
   const filters = new URLSearchParams(route.split('?')[1])
   useEffect(() => {
-    const update = () => { shareRevision.current++; setSharedRoute(undefined); periodRequest.current?.abort(); setRoute(location.pathname + location.search) }
+    const update = () => { shareRevision.current++; setSharedRoute(undefined); setFailedPeriod(undefined); periodRequest.current?.abort(); setRoute(location.pathname + location.search) }
     addEventListener('popstate', update)
     return () => removeEventListener('popstate', update)
   }, [])
@@ -287,6 +288,7 @@ function App() {
     history.pushState(null, '', path)
     shareRevision.current++
     setSharedRoute(undefined)
+    setFailedPeriod(undefined)
     periodRequest.current?.abort()
     setRoute(path)
   }
@@ -307,13 +309,18 @@ function App() {
     const controller = new AbortController()
     periodRequest.current = controller
     setPeriodBusy(true)
+    setFailedPeriod(undefined)
+    setError(undefined)
     const query = new URLSearchParams(filters)
     query.delete('from'); query.delete('to')
     try {
       const fresh = await request<Listing>(`/events?${query}`, { signal: controller.signal })
       if (!controller.signal.aborted) choosePeriod(fresh.today, weekend)
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof RequestError ? failure : new RequestError('UNAVAILABLE'))
+      if (!controller.signal.aborted) {
+        setFailedPeriod(weekend)
+        setError(failure instanceof RequestError ? failure : new RequestError('UNAVAILABLE'))
+      }
     } finally {
       if (periodRequest.current === controller) { periodRequest.current = undefined; setPeriodBusy(false) }
     }
@@ -373,7 +380,9 @@ function App() {
       {!error && !data && !item && <p role="status">행사를 불러오는 중이에요.</p>}
       {error && <section className="notice" role="status">
         <p>{error.code === 'DATE_OUT_OF_RANGE' ? '이 링크의 관람 날짜가 조회 범위를 벗어났어요.' : '행사를 불러오지 못했어요.'}</p>
-        {error.code === 'DATE_OUT_OF_RANGE' && today
+        {failedPeriod !== undefined
+          ? <button disabled={periodBusy} onClick={() => refreshPeriod(failedPeriod)}>다시 시도</button>
+          : error.code === 'DATE_OUT_OF_RANGE' && today
           ? <button onClick={() => recoverDate(today)}>이번 주말로 이동</button>
           : <button onClick={() => setRetry(value => value + 1)}>다시 시도</button>}
       </section>}
