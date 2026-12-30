@@ -118,11 +118,15 @@ public class EventApi {
     }
 
     private EventView view(Event event, Period period, SourceStatus status, List<EventLink> links) {
-        Period available = period.intersect(event.startDate(), event.endDate());
+        Period relevant = period.intersect(event.startDate(), event.endDate());
+        Period available = relevant;
         if (status.coverageFrom() != null) available = available.intersect(status.coverageFrom(), status.coverageTo());
         var days = status.coverage().equals("none") || available.empty()
-            ? List.<Schedule.Day>of() : Schedule.days(event.scheduleText(), available.from(), available.to());
-        String occurrence = status.coverage().equals("none") ? "notCollected" : days.isEmpty() ? "notScheduled"
+            ? List.<Schedule.Day>of() : Schedule.eventDays(event.scheduleText(), event.startDate(), event.endDate(), available.from(), available.to());
+        boolean incomplete = !relevant.empty() && (status.coverage().equals("none")
+            || available.empty() || !available.equals(relevant));
+        String occurrence = status.coverage().equals("none") || (days.isEmpty() && incomplete)
+            ? "notCollected" : days.isEmpty() ? "notScheduled"
             : days.stream().anyMatch(day -> day.status().equals("confirmed")) ? "confirmed" : "checkOfficial";
         return new EventView(event.source(), event.id(), event.title(), event.category(), "Seoul", event.district(),
             event.venue(), event.startDate(), event.endDate(), event.scheduleText(), days, occurrence,
@@ -138,10 +142,20 @@ public class EventApi {
                 if (period.intersect(first, last).empty()) coverage = "none";
                 else if (period.from().isBefore(first) || period.to().isAfter(last)) coverage = "partial";
             }
-            return new SourceStatus(row.getBoolean("stale") ? "stale" : "ready",
-                row.getTimestamp("last_success_at").toInstant(), coverage, first, last);
+            var lastSuccess = row.getTimestamp("last_success_at").toInstant();
+            return new SourceStatus(row.getBoolean("stale") || pastCollectionWindow(lastSuccess) ? "stale" : "ready",
+                lastSuccess, coverage, first, last);
         }, source);
         return records.isEmpty() ? new SourceStatus("unavailable", null, "none", null, null) : records.getFirst();
+    }
+
+    // Daily sync starts at 04:00 Seoul time and has a 20-minute collection budget.
+    // Keep the last successful snapshot, but don't present a missed window as fresh.
+    private boolean pastCollectionWindow(Instant lastSuccess) {
+        var now = clock.instant().atZone(CultureApplication.SEOUL);
+        var expected = now.toLocalDate().atTime(4, 0).atZone(CultureApplication.SEOUL);
+        if (now.isBefore(expected.plusMinutes(20))) expected = expected.minusDays(1);
+        return lastSuccess.isBefore(expected.toInstant());
     }
 
     private Period range(String left, String right, boolean defaultWeekend) {
@@ -154,8 +168,10 @@ public class EventApi {
         if (left == null || right == null) throw new IllegalArgumentException();
         LocalDate from = LocalDate.parse(left);
         LocalDate to = LocalDate.parse(right);
-        if (from.isBefore(today) || to.isAfter(today.plusDays(13))) throw new ExpiredDate();
         if (to.isBefore(from)) throw new IllegalArgumentException();
+        if (to.isBefore(today) || to.isAfter(today.plusDays(13)) || (defaultWeekend && from.isBefore(today))) throw new ExpiredDate();
+        // Dated event links retain remaining days when opened during their original range.
+        if (from.isBefore(today)) from = today;
         return new Period(from, to);
     }
 

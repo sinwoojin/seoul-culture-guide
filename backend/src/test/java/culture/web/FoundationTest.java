@@ -1,6 +1,8 @@
 package culture.web;
 
 import java.time.LocalDate;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +59,64 @@ class FoundationTest {
         assertEquals("other", FixtureInput.category("kopis", "서양음악"));
         assertEquals(LinkKey.parse("https://nol.yanolja.com/ticket/products/24018594", true),
             LinkKey.parse("http://ticket.interpark.com/Ticket/Goods/GoodsInfo.asp?GoodsCode=24018594", false));
+    }
+
+    @Test
+    void unicodeLinkKeysMatchAsciiAndStillRejectAmbiguousAuthorities() {
+        String unicode = "www.예매테스트.invalid";
+        String ascii = java.net.IDN.toASCII(unicode);
+        assertEquals(LinkKey.parse("https://" + ascii + "/test", true),
+            LinkKey.parse("https://" + unicode + "/test", true));
+        assertThrows(IllegalArgumentException.class, () -> LinkKey.parse("https://user@" + unicode + "/test", true));
+        assertThrows(IllegalArgumentException.class, () -> LinkKey.parse("https://" + unicode + ":99999/test", true));
+        assertThrows(IllegalArgumentException.class, () -> LinkKey.parse("http://" + unicode + "/test", true));
+    }
+
+    @Test
+    void singleDateBareTimeDoesNotImplyRecurringSchedule() {
+        var saturday = LocalDate.parse("2026-12-26");
+        assertEquals(List.of("15:30"), Schedule.eventDays("15:30", saturday, saturday, saturday, saturday).getFirst().times());
+        assertEquals("checkOfficial", Schedule.eventDays("15:30", saturday, saturday.plusDays(1), saturday, saturday).getFirst().status());
+        assertEquals("checkOfficial", Schedule.eventDays("12:00~19:00", saturday, saturday, saturday, saturday).getFirst().status());
+    }
+
+    @Test
+    void expiredLinkAndCoverageDistinguishUnknownFromNoOccurrence() throws Exception {
+        try (var database = LocalFixtureDatabase.open()) {
+            var jdbc = new JdbcTemplate(database.dataSource());
+            var sat = LocalDate.parse("2026-12-26");
+            var sun = sat.plusDays(1);
+            var row = new FixtureInput.Row(new EventApi.Event("kopis", "PF123", "가상 공연", "concert",
+                null, "공연장", sun, sun, "일요일(15:00)", null, true), List.of());
+            try (var c = database.dataSource().getConnection()) {
+                c.setAutoCommit(false);
+                new SnapshotWriter().store(c, "kopis", UUID.randomUUID(), LocalFixtureApplication.TODAY, sat, sat, false, List.of(row));
+                c.commit();
+            }
+            var api = new EventApi(jdbc, Clock.fixed(sat.atStartOfDay(CultureApplication.SEOUL).toInstant(), CultureApplication.SEOUL));
+            var partial = (EventApi.EventView) ((Map<?, ?>)api.detail("kopis", "PF123", sat.toString(), sun.toString()).getBody()).get("event");
+            assertEquals("notCollected", partial.occurrenceStatus());
+            jdbc.update("UPDATE source_snapshot SET coverage_to=? WHERE source='kopis'", sun);
+            var sunday = new EventApi(jdbc, Clock.fixed(sun.atStartOfDay(CultureApplication.SEOUL).toInstant(), CultureApplication.SEOUL));
+            var remaining = (EventApi.EventView)((Map<?, ?>)sunday.detail("kopis", "PF123", sat.toString(), sun.toString()).getBody()).get("event");
+            assertEquals("confirmed", remaining.occurrenceStatus());
+            assertEquals(List.of("15:00"), remaining.occurrenceDays().getFirst().times());
+            assertThrows(RuntimeException.class, () -> sunday.list(sat.toString(), sun.toString(), null, null));
+        }
+    }
+
+    @Test
+    void snapshotFreshnessUsesSeoulDailyDeadline() throws Exception {
+        try (var database = LocalFixtureDatabase.open()) {
+            LocalFixtureApplication.seed(database);
+            var jdbc = new JdbcTemplate(database.dataSource());
+            jdbc.update("UPDATE source_snapshot SET stale=false WHERE source='seoul'");
+            for (String at : List.of("2026-12-22T19:19:59Z", "2026-12-22T19:20:00Z")) {
+                var api = new EventApi(jdbc, Clock.fixed(Instant.parse(at), CultureApplication.SEOUL));
+                var sources = (Map<?, ?>)((Map<?, ?>)api.list(null,null,null,null)).get("sources");
+                assertEquals(at.endsWith("59Z") ? "ready" : "stale", ((EventApi.SourceStatus)sources.get("seoul")).status());
+            }
+        }
     }
 
     @Test

@@ -24,6 +24,14 @@ final class Schedule {
     record Day(LocalDate date, String status, List<String> times) {}
     private record Rule(boolean closed, List<String> times) {}
 
+    static List<Day> eventDays(String input, LocalDate eventStart, LocalDate eventEnd, LocalDate from, LocalDate to) {
+        // A bare time is unambiguous only when the event itself is a single date.
+        if (eventStart.equals(eventEnd) && TIMES.matcher(input.strip()).matches()) {
+            return days(eventStart + " " + input.strip(), from, to);
+        }
+        return days(input, from, to);
+    }
+
     static List<Day> days(String input, LocalDate from, LocalDate to) {
         String value = input.strip();
         var meal = MEAL.matcher(value);

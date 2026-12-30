@@ -66,12 +66,19 @@ export function loadBookings(): Saved[] {
   return parseBookings(localStorage.getItem(BOOKING_STORAGE_KEY))
 }
 
-export function upsertBooking(current: Saved[], input: Omit<Saved, 'uid' | 'key'>, newUid: string, editingUid?: string): Saved[] {
+export function upsertBooking(current: Saved[], input: Omit<Saved, 'uid' | 'key'>, newUid: string, editing?: Saved): Saved[] {
   const key = productKey(input.product)
-  const match = editingUid
-    ? current.find(entry => entry.uid === editingUid)
+  const match = editing
+    ? current.find(entry => entry.uid === editing.uid)
     : current.find(entry => entry.key === key && entry.kind === input.kind && entry.date === input.date && entry.time === input.time)
-  if (editingUid && !match) throw new Error('다른 탭에서 삭제된 일정입니다. 새 일정으로 저장해 주세요.')
+  if (editing && !match) throw new Error('다른 탭에서 삭제된 일정입니다. 새 일정으로 저장해 주세요.')
+  if (editing && match && (Object.keys(editing) as (keyof Saved)[]).some(field => editing[field] !== match[field])) {
+    throw new Error('다른 탭에서 수정된 일정입니다. 최신 일정을 다시 열어 주세요.')
+  }
+  if (editing && current.some(entry => entry.uid !== editing.uid && entry.key === key
+    && entry.kind === input.kind && entry.date === input.date && entry.time === input.time)) {
+    throw new Error('같은 예매 일정이 이미 있습니다. 날짜 또는 시각을 확인해 주세요.')
+  }
   const entry = { ...input, title: input.title.trim(), notice: safeUrl(input.notice).href,
     product: safeUrl(input.product).href, key, uid: match?.uid ?? newUid }
   if (!isSaved(entry)) throw new Error('행사 제목과 예매 날짜·시각을 확인해 주세요.')
