@@ -13,3 +13,7 @@ management:
   endpoint:
     health:
       show-details: never
+
+culture:
+  sync:
+    collection-budget-minutes: ${CULTURE_SYNC_COLLECTION_BUDGET_MINUTES:20}

@@ -2,7 +2,6 @@ package culture.web;
 
 import java.sql.DriverManager;
 import java.time.Clock;
-import java.time.Duration;
 import java.util.List;
 import java.util.Properties;
 import org.slf4j.Logger;
@@ -22,18 +21,20 @@ final class LiveSync {
     private final Clock clock;
     private final JdbcTemplate jdbc;
     private final SyncRun runner;
+    private final CollectionBudget budget;
 
     @Autowired
     LiveSync(Clock clock, JdbcTemplate jdbc, @Value("${spring.datasource.url}") String url,
              @Value("${spring.datasource.username}") String username,
-             @Value("${spring.datasource.password}") String password) {
-        this(clock, jdbc, direct(url, username, password));
+             @Value("${spring.datasource.password}") String password, CollectionBudget budget) {
+        this(clock, jdbc, direct(url, username, password), budget);
     }
 
-    private LiveSync(Clock clock, JdbcTemplate jdbc, SyncRun.Connect connect) {
+    private LiveSync(Clock clock, JdbcTemplate jdbc, SyncRun.Connect connect, CollectionBudget budget) {
         this.clock = clock;
         this.jdbc = jdbc;
         this.runner = new SyncRun(connect, clock);
+        this.budget = budget;
     }
 
     static SyncRun.Connect direct(String url, String username, String password) {
@@ -73,14 +74,18 @@ final class LiveSync {
             if (collect == null) return;
             if (onlyMissing && Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM source_snapshot WHERE source = ?)", Boolean.class, source))) return;
-            collect(source, runner, collect);
+            collect(source, runner, collect, budget);
         } catch (Exception error) {
             log.warn("문화행사 수집 시작 실패 source={} type={}", source, error.getClass().getSimpleName());
         }
     }
 
     static SyncRun.Result collect(String source, SyncRun runner, SyncRun.Collect collect) {
-        var result = runner.run(source, Duration.ofMinutes(20), collect);
+        return collect(source, runner, collect, CollectionBudget.defaults());
+    }
+
+    static SyncRun.Result collect(String source, SyncRun runner, SyncRun.Collect collect, CollectionBudget budget) {
+        var result = runner.run(source, budget.duration(), collect);
         log.info("문화행사 수집 source={} attempt={} status={} rows={} reason={}", source,
             result.attempt(), result.status(), result.rows(), result.reason());
         return result;

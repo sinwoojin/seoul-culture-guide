@@ -101,7 +101,7 @@ class FoundationTest {
             var remaining = (EventApi.EventView)((Map<?, ?>)sunday.detail("kopis", "PF123", sat.toString(), sun.toString()).getBody()).get("event");
             assertEquals("confirmed", remaining.occurrenceStatus());
             assertEquals(List.of("15:00"), remaining.occurrenceDays().getFirst().times());
-            assertThrows(RuntimeException.class, () -> sunday.list(sat.toString(), sun.toString(), null, null));
+            assertThrows(EventApi.ExpiredDate.class, () -> sunday.list(sat.toString(), sun.toString(), null, null));
         }
     }
 
@@ -115,6 +115,54 @@ class FoundationTest {
                 var api = new EventApi(jdbc, Clock.fixed(Instant.parse(at), CultureApplication.SEOUL));
                 var sources = (Map<?, ?>)((Map<?, ?>)api.list(null,null,null,null)).get("sources");
                 assertEquals(at.endsWith("59Z") ? "ready" : "stale", ((EventApi.SourceStatus)sources.get("seoul")).status());
+            }
+        }
+    }
+
+    @Test
+    void collectionBudgetReadsSpringConfiguration() {
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
+                "test-budget", Map.of("culture.sync.collection-budget-minutes", "35")));
+            context.register(CollectionBudget.class);
+            context.refresh();
+            assertEquals(java.time.Duration.ofMinutes(35), context.getBean(CollectionBudget.class).duration());
+        }
+    }
+
+    @Test
+    void configuredCollectionBudgetChangesFreshnessBoundary() throws Exception {
+        try (var database = LocalFixtureDatabase.open()) {
+            LocalFixtureApplication.seed(database);
+            var jdbc = new JdbcTemplate(database.dataSource());
+            jdbc.update("UPDATE source_snapshot SET stale=false WHERE source='seoul'");
+            var budget = new CollectionBudget(35);
+            for (String at : List.of("2026-12-22T19:34:59Z", "2026-12-22T19:35:00Z")) {
+                var api = new EventApi(jdbc, Clock.fixed(Instant.parse(at), CultureApplication.SEOUL), budget);
+                var sources = (Map<?, ?>)((Map<?, ?>)api.list(null, null, null, null)).get("sources");
+                assertEquals(at.endsWith("59Z") ? "ready" : "stale", ((EventApi.SourceStatus)sources.get("seoul")).status());
+            }
+            assertThrows(IllegalArgumentException.class, () -> new CollectionBudget(0));
+            assertThrows(IllegalArgumentException.class, () -> new CollectionBudget(1440));
+        }
+    }
+
+    @Test
+    void collectionBudgetCrossingMidnightHonorsPreviousDeadline() throws Exception {
+        try (var database = LocalFixtureDatabase.open()) {
+            LocalFixtureApplication.seed(database);
+            var jdbc = new JdbcTemplate(database.dataSource());
+            jdbc.update("UPDATE source_snapshot SET stale=false, last_success_at=? WHERE source='seoul'",
+                java.sql.Timestamp.from(Instant.parse("2026-12-26T20:00:00Z")));
+            for (long minutes : List.of(1201L, 1380L, 1439L)) {
+                var budget = new CollectionBudget(minutes);
+                var deadline = Instant.parse("2026-12-27T19:00:00Z").plus(budget.duration());
+                for (Instant at : List.of(deadline.minusSeconds(1), deadline)) {
+                    var api = new EventApi(jdbc, Clock.fixed(at, CultureApplication.SEOUL), budget);
+                    var sources = (Map<?, ?>)((Map<?, ?>)api.list(null, null, null, null)).get("sources");
+                    assertEquals(at.isBefore(deadline) ? "ready" : "stale",
+                        ((EventApi.SourceStatus)sources.get("seoul")).status(), "budget=" + minutes + ", at=" + at);
+                }
             }
         }
     }
